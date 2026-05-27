@@ -11,12 +11,10 @@ from ..mini_apps_catalog import MINI_APPS
 
 logger = logging.getLogger(__name__)
 
-ProviderName = Literal["groq", "gemini", "none"]
+ProviderName = Literal["ai_gateway", "none"]
 
-GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
-GROQ_BASE_URL = "https://api.groq.com/openai/v1"
-DEFAULT_GEMINI_MODEL = "gemini-2.0-flash"
-DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile"
+AI_GATEWAY_BASE_URL = "https://ai-gateway.vercel.sh/v1"
+DEFAULT_AI_GATEWAY_MODEL = "openai/gpt-4o-mini"
 
 VALID_APP_IDS = frozenset(MINI_APPS.keys())
 
@@ -74,36 +72,22 @@ Use the same language as the user's answers. Plain text only, no JSON, 3-6 sente
 
 class LlmService:
     @staticmethod
-    def gemini_api_key() -> str:
-        return os.getenv("GEMINI_API_KEY", "").strip()
-
-    @staticmethod
-    def groq_api_key() -> str:
-        return os.getenv("GROQ_API_KEY", "").strip()
+    def ai_gateway_api_key() -> str:
+        # Vercel docs use AI_GATEWAY_API_KEY. VERCEL_AI_GATEWAY_API_KEY is also
+        # accepted so students can name the variable explicitly in local demos.
+        return (
+            os.getenv("AI_GATEWAY_API_KEY", "").strip()
+            or os.getenv("VERCEL_AI_GATEWAY_API_KEY", "").strip()
+        )
 
     @staticmethod
     def provider() -> ProviderName:
-        explicit = os.getenv("LLM_PROVIDER", "auto").strip().lower()
-        has_groq = bool(LlmService.groq_api_key())
-        has_gemini = bool(LlmService.gemini_api_key())
-
-        if explicit == "groq":
-            return "groq" if has_groq else "none"
-        if explicit in {"gemini", "google"}:
-            return "gemini" if has_gemini else "none"
-        if has_groq:
-            return "groq"
-        if has_gemini:
-            return "gemini"
-        return "none"
+        return "ai_gateway" if LlmService.ai_gateway_api_key() else "none"
 
     @staticmethod
     def model() -> str | None:
-        provider = LlmService.provider()
-        if provider == "groq":
-            return os.getenv("GROQ_MODEL", DEFAULT_GROQ_MODEL).strip() or DEFAULT_GROQ_MODEL
-        if provider == "gemini":
-            return os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
+        if LlmService.provider() == "ai_gateway":
+            return os.getenv("AI_GATEWAY_MODEL", DEFAULT_AI_GATEWAY_MODEL).strip() or DEFAULT_AI_GATEWAY_MODEL
         return None
 
     @staticmethod
@@ -132,7 +116,10 @@ class LlmService:
             return reply, app, True
         except Exception as exc:
             logger.exception("%s chat request failed", LlmService.provider())
-            return LlmService._llm_unavailable_message(exc), None, False
+            # Keep the demo usable during network/API-key problems. The user still
+            # gets a practical reply and the frontend can auto-open the mini-app.
+            reply, app = LlmService._fallback_chat_reply(user_text)
+            return f"{reply} (AI Gateway fallback: {LlmService._friendly_error(exc)})", app, False
 
     @staticmethod
     async def route_session(context_text: str) -> tuple[str, str, bool]:
@@ -311,15 +298,8 @@ class LlmService:
         json_mode: bool = False,
     ) -> str:
         provider = LlmService.provider()
-        if provider == "groq":
-            return await LlmService._generate_groq(
-                system_instruction=system_instruction,
-                user_prompt=user_prompt,
-                temperature=temperature,
-                json_mode=json_mode,
-            )
-        if provider == "gemini":
-            return await LlmService._generate_gemini(
+        if provider == "ai_gateway":
+            return await LlmService._generate_ai_gateway(
                 system_instruction=system_instruction,
                 user_prompt=user_prompt,
                 temperature=temperature,
@@ -328,13 +308,14 @@ class LlmService:
         raise RuntimeError("No LLM provider configured")
 
     @staticmethod
-    async def _generate_groq(
+    async def _generate_ai_gateway(
         *,
         system_instruction: str,
         user_prompt: str,
         temperature: float,
         json_mode: bool,
     ) -> str:
+        """Generate text through Vercel AI Gateway using its OpenAI-compatible API."""
         payload: dict[str, Any] = {
             "model": LlmService.model(),
             "messages": [
@@ -349,82 +330,33 @@ class LlmService:
 
         async with httpx.AsyncClient(timeout=60.0) as client:
             response = await client.post(
-                f"{GROQ_BASE_URL}/chat/completions",
+                f"{AI_GATEWAY_BASE_URL}/chat/completions",
                 headers={
-                    "Authorization": f"Bearer {LlmService.groq_api_key()}",
+                    "Authorization": f"Bearer {LlmService.ai_gateway_api_key()}",
                     "Content-Type": "application/json",
+                    "HTTP-Referer": "http://localhost:3000",
+                    "X-Title": "MindPath AI",
                 },
                 json=payload,
             )
             if response.is_error:
-                LlmService._raise_for_status(response, provider="groq")
+                LlmService._raise_for_status(response, provider="ai_gateway")
             data = response.json()
 
         choices = data.get("choices") or []
         if not choices:
-            raise ValueError("Groq returned no choices")
+            raise ValueError("AI Gateway returned no choices")
 
         text = (choices[0].get("message") or {}).get("content", "").strip()
         if not text:
-            raise ValueError("Groq returned empty text")
-        return text
-
-    @staticmethod
-    async def _generate_gemini(
-        *,
-        system_instruction: str,
-        user_prompt: str,
-        temperature: float,
-        json_mode: bool,
-    ) -> str:
-        generation_config: dict[str, Any] = {
-            "temperature": temperature,
-            "maxOutputTokens": 2048,
-        }
-        if json_mode:
-            generation_config["responseMimeType"] = "application/json"
-
-        payload: dict[str, Any] = {
-            "systemInstruction": {"parts": [{"text": system_instruction}]},
-            "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-            "generationConfig": generation_config,
-        }
-
-        model = LlmService.model()
-        url = f"{GEMINI_BASE_URL}/models/{model}:generateContent"
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            response = await client.post(
-                url,
-                params={"key": LlmService.gemini_api_key()},
-                json=payload,
-            )
-            if response.is_error:
-                LlmService._raise_for_status(response, provider="gemini")
-            data = response.json()
-
-        candidates = data.get("candidates") or []
-        if not candidates:
-            raise ValueError("Gemini returned no candidates")
-
-        block_reason = candidates[0].get("finishReason")
-        if block_reason in {"SAFETY", "RECITATION"}:
-            raise ValueError(f"Gemini blocked the response ({block_reason})")
-
-        parts = candidates[0].get("content", {}).get("parts") or []
-        text_parts = [part.get("text", "") for part in parts if part.get("text")]
-        text = "".join(text_parts).strip()
-        if not text:
-            raise ValueError("Gemini returned empty text")
+            raise ValueError("AI Gateway returned empty text")
         return text
 
     @staticmethod
     def _raise_for_status(response: httpx.Response, *, provider: str) -> None:
         try:
             body = response.json()
-            if provider == "groq":
-                message = body.get("error", {}).get("message", response.text)
-            else:
-                message = body.get("error", {}).get("message", response.text)
+            message = body.get("error", {}).get("message", response.text)
         except Exception:
             message = response.text
         raise httpx.HTTPStatusError(
@@ -444,36 +376,24 @@ class LlmService:
             except Exception:
                 msg = str(exc)
             if status == 429:
-                if provider == "groq":
-                    return "rate limit exceeded — check Groq console or wait"
-                return "quota exceeded — enable billing or wait in Google AI Studio"
+                return "rate limit exceeded — check Vercel AI Gateway usage or wait"
             if status == 400 and "location" in msg.lower():
                 return "API not available in your region"
             if status in {401, 403}:
-                return "invalid or unauthorized API key"
+                return "invalid or unauthorized AI Gateway API key"
             if status == 404:
-                if provider == "groq":
-                    return "model not found — check GROQ_MODEL"
-                return "model not found — check GEMINI_MODEL"
+                return "model not found — check AI_GATEWAY_MODEL"
             return msg[:200] or f"HTTP {status}"
         return str(exc)[:200]
 
     @staticmethod
     def _llm_unavailable_message(exc: Exception) -> str:
-        provider = LlmService.provider()
         hint = LlmService._friendly_error(exc)
-        if provider == "groq":
-            return (
-                "Сейчас не удалось получить ответ от Groq. "
-                f"Причина: {hint}. "
-                "Проверьте GROQ_API_KEY на https://console.groq.com — "
-                "затем перезапустите backend."
-            )
         return (
-            "Сейчас не удалось получить ответ от Gemini. "
-            f"Причина: {hint}. "
-            "Проверьте GEMINI_API_KEY на https://aistudio.google.com — "
-            "затем перезапустите backend."
+            "AI Gateway is temporarily unavailable. "
+            f"Reason: {hint}. "
+            "Check AI_GATEWAY_API_KEY / AI_GATEWAY_MODEL in backend/.env, "
+            "restart the backend, and try again."
         )
 
     @staticmethod
@@ -570,4 +490,4 @@ class LlmService:
 
 
 # Backward-compatible alias used across the codebase
-GeminiService = LlmService
+AIService = LlmService

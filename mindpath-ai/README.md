@@ -2,7 +2,7 @@
 
 MindPath AI is a full-stack self-reflection web application. It helps a user describe a personal problem, creates a structured context, routes the session to a suitable mini-app, and saves a small result or action plan.
 
-The project is built as a student MVP for an exam defense. Chat, context, routing, and mini-app results can use **Groq** or **Google Gemini** when an API key is configured. Without a key or when the API fails, the app falls back to simple rule-based text.
+The project is built as a student MVP for an exam defense. Chat, context, routing, and mini-app results use **Vercel AI Gateway** when an API key is configured. Without a key or when the API fails, the app falls back to simple rule-based text so the demo remains usable.
 
 MindPath AI is not a replacement for professional therapy, medical advice, or emergency support. It is only a self-reflection and planning tool.
 
@@ -13,7 +13,8 @@ MindPath AI is not a replacement for professional therapy, medical advice, or em
 - Dashboard with session access and mood/progress tracker.
 - Main chat with saved messages.
 - Context builder that extracts problem, emotion, goal, constraints, and summary.
-- LLM-powered chat, context, router, and mini-apps via Groq or Gemini (with rule-based fallback).
+- LLM-powered chat, context, router, and mini-apps via Vercel AI Gateway (with rule-based fallback).
+- Automatic transition from the main chat/router to the selected mini-app.
 - Mini-app catalog with four working tools:
   - Problem Analysis
   - Anxiety Helper
@@ -58,25 +59,18 @@ Open two terminal windows.
 
 ### Backend
 
-Copy `backend/.env.example` to `backend/.env` and set an LLM API key.
+Copy `backend/.env.example` to `backend/.env` and set a Vercel AI Gateway key.
 
-**Groq** (recommended if Gemini quota is limited) — [console.groq.com](https://console.groq.com/keys):
-
-```bash
-LLM_PROVIDER=groq
-GROQ_API_KEY=your_key_here
-```
-
-**Gemini** — [Google AI Studio](https://aistudio.google.com/apikey):
+Create a key in Vercel Dashboard -> AI Gateway -> API Keys, then use:
 
 ```bash
-LLM_PROVIDER=gemini
-GEMINI_API_KEY=your_key_here
+AI_GATEWAY_API_KEY=your_key_here
+AI_GATEWAY_MODEL=openai/gpt-4o-mini
 ```
 
-With `LLM_PROVIDER=auto` (default), Groq is used when `GROQ_API_KEY` is set, otherwise Gemini.
+The backend calls Vercel AI Gateway through its OpenAI-compatible endpoint: `https://ai-gateway.vercel.sh/v1/chat/completions`.
 
-Check config: open `http://localhost:8000/` — expect `"llm_configured": true` and `"llm_provider": "groq"` or `"gemini"`.
+Check config: open `http://localhost:8000/` — expect `"llm_configured": true`, `"llm_provider": "ai_gateway"`, and your selected model.
 
 ```bash
 cd mindpath-ai/backend
@@ -138,8 +132,8 @@ npm start
 4. Open the dashboard.
 5. Create a new reflection session.
 6. Write a message in the chat, for example: `I feel stressed and worried about choosing my next study plan.`
-7. Build context and ask the router for a recommendation.
-8. Open the recommended mini-app.
+7. The main chat/router automatically opens the recommended mini-app.
+8. If you build context manually, use “Recommend mini-app” and the app will still navigate automatically.
 9. Answer the mini-app questions.
 10. Open the final summary.
 11. Export the summary as a TXT file.
@@ -210,7 +204,7 @@ mindpath-ai/
 
 ## Team-defense explanation
 
-The project demonstrates a complete MVP flow. The user logs in, creates a session, writes a message, and the backend stores the conversation. The context service builds a structured context from user messages. The router service uses clear keyword rules to select a mini-app. The mini-app service saves answers and produces a simple result. The final summary combines the saved session data into one page.
+The project demonstrates a complete MVP flow. The user logs in, creates a session, writes a message, and the backend stores the conversation. The context service builds a structured context from user messages. The router service uses Vercel AI Gateway when configured and keyword fallback rules if the gateway is unavailable. The mini-app service saves answers and produces a simple result. The final summary combines the saved session data into one page.
 
 This structure is easy to defend because every part has a clear role:
 
@@ -222,7 +216,7 @@ This structure is easy to defend because every part has a clear role:
 
 ## Limitations
 
-- The router uses deterministic keyword rules, not a real machine learning model.
+- The project needs a valid Vercel AI Gateway key for live LLM responses. Without it, rule-based fallback keeps the demo working.
 - The app does not provide medical diagnosis or therapy.
 - The local SQLite database is suitable for MVP testing, not for production scale.
 - There is no password reset flow.
