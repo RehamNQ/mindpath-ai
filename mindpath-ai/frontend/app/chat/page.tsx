@@ -10,6 +10,8 @@ import type { ContextFile, Message, Session } from "@/lib/types";
 type ChatResponse = {
   user_message: Message;
   assistant_message: Message;
+  suggested_app?: string | null;
+  suggested_app_title?: string | null;
 };
 
 type RouteResponse = {
@@ -34,7 +36,9 @@ function ChatContent() {
   const [text, setText] = useState("");
   const [context, setContext] = useState<ContextFile | null>(null);
   const [route, setRoute] = useState<RouteResponse | null>(null);
+  const [suggestedApp, setSuggestedApp] = useState<ChatResponse | null>(null);
   const [error, setError] = useState("");
+  const [navigationStatus, setNavigationStatus] = useState("");
 
   useEffect(() => {
     async function setupSession() {
@@ -64,6 +68,12 @@ function ChatContent() {
     setMessages(loaded);
   }
 
+  function openMiniApp(appId: string, id: number) {
+    setNavigationStatus("Opening the selected mini-app automatically...");
+    saveCurrentSession(id);
+    router.push(`/apps/${appId}?session=${id}`);
+  }
+
   async function sendMessage(event: FormEvent) {
     event.preventDefault();
     if (!sessionId || !text.trim()) {
@@ -71,6 +81,7 @@ function ChatContent() {
     }
 
     setError("");
+    setNavigationStatus("");
     try {
       const response = await apiRequest<ChatResponse>(`/chat/${sessionId}/messages`, {
         method: "POST",
@@ -80,6 +91,13 @@ function ChatContent() {
       setText("");
       setContext(null);
       setRoute(null);
+      setSuggestedApp(
+        response.suggested_app && response.suggested_app_title ? response : null
+      );
+
+      if (response.suggested_app) {
+        openMiniApp(response.suggested_app, sessionId);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not send message");
     }
@@ -105,12 +123,15 @@ function ChatContent() {
       return;
     }
     setError("");
+    setNavigationStatus("");
     try {
       const response = await apiRequest<RouteResponse>(`/router/${sessionId}/route`, {
         method: "POST"
       });
       setRoute(response);
       setContext(response.context);
+      setSuggestedApp(null);
+      openMiniApp(response.recommended_app, sessionId);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not route session");
     }
@@ -121,7 +142,7 @@ function ChatContent() {
       <section className="card">
         <p className="eyebrow">Main chat</p>
         <h1>Describe the situation</h1>
-        <p>Write a short message. Then build context and let the router select a mini-app.</p>
+        <p>Write a short message. MindPath will recommend and open the best mini-app automatically.</p>
       </section>
 
       <div className="grid grid-2">
@@ -136,6 +157,20 @@ function ChatContent() {
             {messages.length === 0 && <p>No messages yet. Start by describing your problem.</p>}
           </div>
 
+          {suggestedApp?.suggested_app && sessionId && (
+            <div className="list-item">
+              <strong>AI suggests: {suggestedApp.suggested_app_title}</strong>
+              <div className="actions">
+                <Link
+                  className="button"
+                  href={`/apps/${suggestedApp.suggested_app}?session=${sessionId}`}
+                >
+                  Open mini-app
+                </Link>
+              </div>
+            </div>
+          )}
+
           <form className="form" onSubmit={sendMessage}>
             <label>
               Message
@@ -147,6 +182,7 @@ function ChatContent() {
               />
             </label>
             {error && <p className="error">{error}</p>}
+            {navigationStatus && <p className="success">{navigationStatus}</p>}
             <div className="actions">
               <button className="button" type="submit">Send</button>
               <button className="secondary-button" type="button" onClick={buildContext}>Build context</button>
@@ -166,7 +202,7 @@ function ChatContent() {
                 <div className="list-item"><strong>Constraints</strong><p>{context.constraints}</p></div>
               </div>
             ) : (
-              <p>Build context after sending a message.</p>
+              <p>Context appears after building context or routing.</p>
             )}
           </section>
 
@@ -186,7 +222,7 @@ function ChatContent() {
                 </div>
               </div>
             ) : (
-              <p>Run the router to get a recommendation.</p>
+              <p>Router will open the recommended mini-app automatically.</p>
             )}
           </section>
         </aside>
